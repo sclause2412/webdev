@@ -427,6 +427,8 @@ EOF
     user: \${CURRENT_UID:-1000:1000}
     volumes:
       - ./.docker/mysqldata:/var/lib/mysql
+      - ./.docker/mysql.cnf:/etc/mysql/my.cnf
+   
 EOF
         fi
         cat <<EOF >>./docker-compose.yml
@@ -440,6 +442,22 @@ networks:
   webdev:
     driver: bridge
 EOF
+
+    if [ "$MYSQL_VERSION" == "Persistent" ] || [ "$MYSQL_VERSION" == "Temporary" ]; then
+        cat <<EOF >./.docker/mysql.cnf
+[mysqld]
+init_connect='SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci'
+character-set-server = utf8mb4
+collation-server = utf8mb4_unicode_ci
+
+[client]
+default-character-set = utf8mb4
+
+[mysql]
+default-character-set = utf8mb4
+EOF
+    fi
+
 }
 
 function write_docker_file_php {
