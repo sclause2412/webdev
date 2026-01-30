@@ -162,7 +162,7 @@ function display_help {
     echo "Unknown commands are passed to the docker-compose binary."
     echo
     echo "${YELLOW}Standard commands${NC}"
-    echo "  ${RED}u${GREEN}p${NC}                      Start the development containers"
+    echo "  ${RED}u${GREEN}p${NC} [--update]           Start the development containers"
     echo "  ${RED}d${GREEN}own${NC}                    Stop the development servers"
     echo "  ${RED}s${GREEN}hell${NC}                   Enter a shell in the container"
     echo "  ${RED}e${GREEN}xecute${NC} [command]       Execute any command in container"
@@ -969,7 +969,11 @@ if [ "$cmd" == "up" ] || [ "$cmd" == "u" ]; then
     write_vscode_files
     write_gitignore_file
     export COMPOSE_BAKE=true
-    ${COMPOSE} up -d --remove-orphans --build $@
+    c_build=
+    if [ "$1" == "--update" ]; then
+        c_build=--build
+    fi
+    ${COMPOSE} up -d --remove-orphans $c_build
     echo "${GREEN}Started${NC}"
     if [ ! -f ./.docker/framework ]; then
         # try to detect existing framework
