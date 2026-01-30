@@ -544,6 +544,7 @@ RUN docker-php-ext-install mbstring
 RUN docker-php-ext-install mysqli && docker-php-ext-install pdo_mysql
 RUN docker-php-ext-install pcntl && docker-php-ext-configure pcntl --enable-pcntl
 RUN docker-php-ext-install intl
+RUN docker-php-ext-install bz2
 EOF
 
     if [ "${PHP_MAIN_VERSION}" == "5" ]; then
