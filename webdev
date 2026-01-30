@@ -571,7 +571,9 @@ a2enmod ssl && \
 a2ensite default-ssl && \
 echo Listen 81 >> /etc/apache2/ports.conf && \
 echo "<VirtualHost *:81>\nDocumentRoot /var/www/adminer/\n</VirtualHost>" > /etc/apache2/sites-available/001-adminer.conf && \
-a2ensite 001-adminer
+a2ensite 001-adminer && \
+echo "LogLevel rewrite:trace8" > /etc/apache2/conf-available/001-rewrite.conf && \
+a2enconf 001-rewrite
 ENV APACHE_RUN_USER=dev
 ENV APACHE_RUN_GROUP=dev
 ENV APACHE_LOG_DIR=/var/www/html/.docker/apache
