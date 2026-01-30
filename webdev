@@ -169,7 +169,7 @@ function display_help {
     echo "  ${RED}c${GREEN}omposer${NC} [command]      Run a composer command"
     echo "  ${RED}n${GREEN}pm${NC} [command]           Run a npm command"
     echo "  ${RED}o${GREEN}pen${NC}                    Open in browser"
-    echo "  ${RED}f${GREEN}ormat${NC} [--test] [file]  Format code with PHP CS Fixer"
+    echo "  ${RED}f${GREEN}ormat${NC} [--test] [file]  Format code"
     echo "  ${RED}i${GREEN}nstall${NC}                 Install framework"
     echo "  ${RED}p${GREEN}hp${NC}                     Change PHP version"
     echo "  ${RED}m${GREEN}ysql${NC}                   Change MySQL type"
@@ -231,7 +231,10 @@ function write_gitignore_file {
     add_line_if_missing .gitignore "/.docker"
     add_line_if_missing .gitignore "/docker-compose.yml"
     add_line_if_missing .gitignore "/.vscode"
-    add_line_if_missing .gitignore "/.php-cs-fixer.cache"
+    FRAMEWORK=$(cat ./.docker/framework)
+    if [ ! "$FRAMEWORK" == "laravel" ]; then
+        add_line_if_missing .gitignore "/.php-cs-fixer.cache"
+    fi
     add_line_if_missing .gitignore "/vendor"
     add_line_if_missing .gitignore "/node_modules"
 }
@@ -814,6 +817,11 @@ function write_github_action_file {
         return
     fi
 
+    if [ -f ./pint.json ]; then
+        return
+    fi
+
+
     confirm "Do you want to add an automatic formatting script for GitHub?"
     if [ $? -eq 1 ]; then
         write_phpcsfixer_file
@@ -854,6 +862,59 @@ EOF
     fi
     mkdir -p ./.docker
     touch ./.docker/githubaction
+}
+
+function write_pint_config_file {
+
+    if [ -f ./pint.json ]; then
+        return
+    fi
+
+    cat <<EOF > ./pint.json
+{
+    "preset": "psr12",
+    "rules": {
+        "@PhpCsFixer": true,
+        "yoda_style": {
+            "equal": false,
+            "identical": false,
+            "less_and_greater": false
+        },
+        "concat_space": {
+            "spacing": "one"
+        },
+        "increment_style": false,
+        "semicolon_after_instruction": false,
+        "indentation_type": true,
+        "line_ending": true,
+        "echo_tag_syntax": {
+            "format": "short",
+            "long_function": "print"
+        },
+        "no_mixed_echo_print": {
+            "use": "print"
+        },
+        "class_attributes_separation": {
+            "elements": {
+                "const": "none",
+                "method": "one",
+                "property": "none",
+                "trait_import": "none",
+                "case": "none"
+            }
+        },
+        "new_with_parentheses": {
+            "named_class": false,
+            "anonymous_class": false
+        },
+        "multiline_whitespace_before_semicolons": {
+            "strategy": "no_multi_line"
+        },
+        "return_assignment":false,
+        "single_line_empty_body":false
+    }
+}
+EOF
 }
 
 function init_git_repo {
@@ -1264,49 +1325,60 @@ elif [ "$cmd" == "export" ] || [ "$cmd" == "x" ]; then
         exit 1
     fi
 elif [ "$cmd" == "format" ] || [ "$cmd" == "f" ]; then
-    if [ ! -f ./vendor/bin/php-cs-fixer ]; then
-        echo "${YELLOW}PHP CS Fixer not found${NC}"
-        confirm "Do you want to install PHP CS Fixer?"
-        if [ $? -eq 1 ]; then
-            start_if_down
-            ${EXEC} composer require friendsofphp/php-cs-fixer --dev
+    FRAMEWORK=$(cat ./.docker/framework)
+    if [ "$FRAMEWORK" == "laravel" ]; then
+        if [ ! -f ./vendor/bin/pint ]; then
+            echo "${RED}Laravel Pint not found${NC}"
+            exit 1
         fi
-    fi
-    if [ ! -f ./vendor/bin/php-cs-fixer ]; then
-        echo "${RED}PHP CS Fixer not found${NC}"
-        exit 1
-    fi
-    write_phpcsfixer_file
-    start_if_down
-    RELPATH=$(realpath --relative-to="$WEBDEV_DIR" "$START_DIR")/
-    c_cmd=fix
-    c_opts=
-    c_files=
-    userules=0
-    while [ ! "$1" ==  "" ]; do
-        if [ "${1:0:7}" == "--rules" ]; then
-            userules=1
-        fi
-        if [ "$1" == "--test" ]; then
-            c_cmd=check
-        else
-            if [ "${1:0:1}" == "-" ]; then
-                c_opts=$(echo "$c_opts $1")
-            else
-                c_files=$(echo "$c_files ${RELPATH}$1")
+        write_pint_config_file
+        start_if_down
+        ${EXEC} ./vendor/bin/pint $@
+    else
+        if [ ! -f ./vendor/bin/php-cs-fixer ]; then
+            echo "${YELLOW}PHP CS Fixer not found${NC}"
+            confirm "Do you want to install PHP CS Fixer?"
+            if [ $? -eq 1 ]; then
+                start_if_down
+                ${EXEC} composer require friendsofphp/php-cs-fixer --dev
             fi
         fi
-        shift 1
-    done
+        if [ ! -f ./vendor/bin/php-cs-fixer ]; then
+            echo "${RED}PHP CS Fixer not found${NC}"
+            exit 1
+        fi
+        write_phpcsfixer_file
+        start_if_down
+        RELPATH=$(realpath --relative-to="$WEBDEV_DIR" "$START_DIR")/
+        c_cmd=fix
+        c_opts=
+        c_files=
+        userules=0
+        while [ ! "$1" ==  "" ]; do
+            if [ "${1:0:7}" == "--rules" ]; then
+                userules=1
+            fi
+            if [ "$1" == "--test" ]; then
+                c_cmd=check
+            else
+                if [ "${1:0:1}" == "-" ]; then
+                    c_opts=$(echo "$c_opts $1")
+                else
+                    c_files=$(echo "$c_files ${RELPATH}$1")
+                fi
+            fi
+            shift 1
+        done
 
-    #if [ "$c_files" == "" ]; then
-    #    c_files=$RELPATH
-    #fi
+        #if [ "$c_files" == "" ]; then
+        #    c_files=$RELPATH
+        #fi
 
-    if [ "$userules" == "1" ]; then
-        ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose $c_opts $c_files
-    else
-        ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose --config ./.php-cs-fixer.dist.php $c_opts $c_files
+        if [ "$userules" == "1" ]; then
+            ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose $c_opts $c_files
+        else
+            ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose --config ./.php-cs-fixer.dist.php $c_opts $c_files
+        fi
     fi
 elif [ "$cmd" == "bo" ]; then
     start_if_down
