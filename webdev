@@ -168,13 +168,15 @@ function display_help {
     echo "  ${RED}e${GREEN}xecute${NC} [command]       Execute any command in container"
     echo "  ${RED}c${GREEN}omposer${NC} [command]      Run a composer command"
     echo "  ${RED}n${GREEN}pm${NC} [command]           Run a npm command"
+    echo "  ${RED}p${GREEN}hp${NC} [command]           Run a php command"
     echo "  ${RED}o${GREEN}pen${NC}                    Open in browser"
     echo "  ${RED}f${GREEN}ormat${NC} [--test] [file]  Format code"
     echo "  ${RED}i${GREEN}nstall${NC}                 Install framework"
-    echo "  ${RED}p${GREEN}hp${NC}                     Change PHP version"
+    echo "  ${RED}v${GREEN}ersion${NC}                 Change PHP version"
     echo "  ${RED}m${GREEN}ysql${NC}                   Change MySQL type"
     echo "  ${GREEN}remove${NC}                  Remove webdev stuff from this project"
     echo "  ${GREEN}cleanup${NC}                 Clean up all docker files globally"
+    echo "  ${GREEN}clientcert${NC}              Install CA Certificate for client certificate signing"
     echo
     echo "${YELLOW}Special Laravel commands${NC}"
     echo "  ${RED}r${GREEN}un${NC}                     Start Laravel in development mode"
@@ -232,9 +234,6 @@ function write_gitignore_file {
     add_line_if_missing .gitignore "/docker-compose.yml"
     add_line_if_missing .gitignore "/.vscode"
     FRAMEWORK=$(cat ./.docker/framework)
-    if [ ! "$FRAMEWORK" == "laravel" ]; then
-        add_line_if_missing .gitignore "/.php-cs-fixer.cache"
-    fi
     add_line_if_missing .gitignore "/vendor"
     add_line_if_missing .gitignore "/node_modules"
 }
@@ -243,7 +242,7 @@ function get_php_version {
     mkdir -p ./.docker/php
     if [ ! -f ./.docker/php/version ]; then
         echo "${GREEN}Select PHP version you want to use:${NC}"
-        options=("8.4" "8.3" "8.2" "8.1" "8.0" "7.4" "7.3" "7.2" "7.1" "5.6")
+        options=("8.5" "8.4" "8.3" "8.2" "8.1" "8.0" "7.4" "7.3" "7.2" "7.1" "5.6")
         select_option "${options[@]}"
         option=${options[$?]}
         echo $option > ./.docker/php/version
@@ -305,7 +304,7 @@ function wait_for_database {
         return
     fi
 
-    if [ $(docker inspect --format "{{.State.Health.Status}}" webdev-mysql) == "healthy" ]; then
+    if [ "$(docker inspect --format "{{.State.Health.Status}}" webdev-mysql)" == "healthy" ]; then
         return
     fi
 
@@ -313,7 +312,7 @@ function wait_for_database {
     sleep 1
 
     while true; do
-        if [ $(docker inspect --format "{{.State.Health.Status}}" webdev-mysql) == "healthy" ]; then
+        if [ "$(docker inspect --format "{{.State.Health.Status}}" webdev-mysql)" == "healthy" ]; then
             return
         fi
         sleep 1
@@ -368,10 +367,9 @@ services:
     restart: "no"
     user: \${CURRENT_UID:-1000:1000}
     environment:
-      - XDEBUG_MODE=develop,debug
+      - XDEBUG_MODE=develop,debug,coverage
       - XDEBUG_CONFIG=client_host=host.docker.internal client_port=9003 discover_client_host=true client.remote_host=host.docker.internal remote_port=9003 remote_enable=1
       - APACHE_DOCUMENT_ROOT=/var/www/html/${DIR_WEBROOT}
-      - PHP_CS_FIXER_ALLOW_XDEBUG=true
     ports:
       - 80:80
       - 8080:8080
@@ -394,10 +392,12 @@ EOF
     extra_hosts:
       - host.docker.internal:host-gateway
 
-  webdev-mailhog:
-    container_name: webdev-mailhog
-    image: mailhog/mailhog
+  webdev-mailpit:
+    container_name: webdev-mailpit
+    image: axllent/mailpit
     restart: "no"
+    environment:
+      - MP_ENABLE_CHAOS=true
     ports:
       - 8025:8025
     networks:
@@ -428,7 +428,7 @@ EOF
     volumes:
       - ./.docker/mysqldata:/var/lib/mysql
       - ./.docker/mysql.cnf:/etc/mysql/my.cnf
-   
+
 EOF
         fi
         cat <<EOF >>./docker-compose.yml
@@ -464,137 +464,159 @@ function write_docker_file_php {
     get_php_version
     mkdir -p ./.docker/php
 
-    if [ "${PHP_MAIN_VERSION}" == "8" ]; then
-        XDEBUG=xdebug
-    fi
-
-    if [ "${PHP_MAIN_VERSION}" == "7" ]; then
-        XDEBUG=xdebug-2.9.2
-    fi
-
     cat <<EOF > ./.docker/php/Dockerfile
 FROM php:${PHP_VERSION}-apache
 
 WORKDIR /tmp
-RUN groupadd -g \${USER_ID:-1000} dev && \
-useradd -g dev -u \${GROUP_ID:-1000} dev && \
-mkdir /home/dev && \
-chown dev:dev /home/dev
+RUN groupadd -g \${USER_ID:-1000} dev \
+ && useradd -g dev -u \${GROUP_ID:-1000} dev \
+ && mkdir /home/dev \
+ && chown dev:dev /home/dev
 EOF
 
     if [ "${PHP_MAIN_VERSION}" == "5" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN sed -i '/stretch-updates/d' /etc/apt/sources.list && sed -i 's/deb.debian.org/archive.debian.org/' /etc/apt/sources.list && sed -i 's/security.debian.org/archive.debian.org/' /etc/apt/sources.list
-EOF
+        write_docker_file_php_5
     fi
 
-    if [ "${PHP_MAIN_VERSION}" == "7" ] || [ "${PHP_MAIN_VERSION}" == "8" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN apt-get update && apt-get install -y gnupg && \
-curl -sS https://dl.yarnpkg.com/debian/pubkey.gpg | gpg --dearmor -o /usr/share/keyrings/yarn-archive-keyring.gpg && \
-echo "deb [signed-by=/usr/share/keyrings/yarn-archive-keyring.gpg] https://dl.yarnpkg.com/debian/ stable main" | tee /etc/apt/sources.list.d/yarn.list
-EOF
+    if [ "${PHP_MAIN_VERSION}" == "7" ]; then
+        write_docker_file_php_7
     fi
 
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN apt-get update && \
-apt-get install -y nano dialog ssl-cert libzip-dev zip unzip zlib1g-dev libpng-dev libgd3 libgd-dev libfreetype6-dev golang git
-EOF
     if [ "${PHP_MAIN_VERSION}" == "8" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN GOPATH=/usr go install github.com/mailhog/mhsendmail@latest
-EOF
-    else
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN GOPATH=/usr go get github.com/mailhog/mhsendmail
-EOF
-    fi
-    if [ "${PHP_MAIN_VERSION}" == "7" ] || [ "${PHP_MAIN_VERSION}" == "8" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN apt-get install -y nodejs npm gulp libonig-dev
-EOF
-    fi
-
-    if [ "${PHP_MAIN_VERSION}" == "5" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN apt-get install -y git
-EOF
-    fi
-
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN apt-get install -y libicu-dev
-RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" && \
-php composer-setup.php && \
-php -r "unlink('composer-setup.php');" && \
-mv composer.phar /usr/local/bin/composer
-RUN docker-php-ext-install zip
-EOF
-    if [ "${PHP_MAIN_VERSION}" == "8" ] || [ "${PHP_MAIN_VERSION}" == "7" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN docker-php-ext-configure gd --with-freetype --with-jpeg && docker-php-ext-install gd
-EOF
-else
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN docker-php-ext-configure gd --with-freetype-dir --with-jpeg-dir && docker-php-ext-install gd
-EOF
-    fi
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN docker-php-ext-install iconv
-RUN docker-php-ext-install mbstring
-RUN docker-php-ext-install mysqli && docker-php-ext-install pdo_mysql
-RUN docker-php-ext-install pcntl && docker-php-ext-configure pcntl --enable-pcntl
-RUN docker-php-ext-install intl
-RUN docker-php-ext-install bz2
-EOF
-
-    if [ "${PHP_MAIN_VERSION}" == "5" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN docker-php-ext-install mysql
-EOF
-    fi
-
-    if [ "${PHP_MAIN_VERSION}" == "7" ] || [ "${PHP_MAIN_VERSION}" == "8" ]; then
-    cat <<EOF >> ./.docker/php/Dockerfile
-RUN pecl install ${XDEBUG} && \
-docker-php-ext-enable xdebug
-EOF
+        write_docker_file_php_8
     fi
 
     get_adminer_autologin_file
 
     cat <<EOF >> ./.docker/php/Dockerfile
-RUN make-ssl-cert generate-default-snakeoil && \
-chmod 755 /etc/ssl/private && \
-chmod 644 /etc/ssl/private/* && \
-a2enmod rewrite && \
-a2enmod ssl && \
-a2ensite default-ssl && \
-echo Listen 81 >> /etc/apache2/ports.conf && \
-echo "<VirtualHost *:81>\nDocumentRoot /var/www/adminer/\n</VirtualHost>" > /etc/apache2/sites-available/001-adminer.conf && \
-a2ensite 001-adminer && \
-echo "LogLevel rewrite:trace8" > /etc/apache2/conf-available/001-rewrite.conf && \
-a2enconf 001-rewrite
+RUN echo Listen 81 >> /etc/apache2/ports.conf \
+ && echo "<VirtualHost *:81>\nDocumentRoot /var/www/adminer/\n</VirtualHost>" > /etc/apache2/sites-available/001-adminer.conf \
+ && a2ensite 001-adminer \
+ && a2enmod rewrite \
+ && echo "LogLevel rewrite:trace8" > /etc/apache2/conf-available/001-rewrite.conf \
+ && a2enconf 001-rewrite
 ENV APACHE_RUN_USER=dev
 ENV APACHE_RUN_GROUP=dev
 ENV APACHE_LOG_DIR=/var/www/html/.docker/apache
 RUN echo root:root | chpasswd
 WORKDIR /etc/apache2/sites-available/
-RUN sed -ri -e 's!/var/www/html!\${APACHE_DOCUMENT_ROOT}!g' *.conf
+RUN sed -ri -e 's!/var/www/html!\${APACHE_DOCUMENT_ROOT}!g' 000-default.conf
 WORKDIR /usr/local/etc/php/
-RUN echo '[PHP]' > php.ini && \
-echo 'error_log = /var/www/html/.docker/php/error.log' >> php.ini && \
-echo 'post_max_size = 1024M' >> php.ini && \
-echo 'upload_max_filesize = 256M' >> php.ini && \
-echo 'date.timezone = "UTC"' >> php.ini && \
-echo 'sendmail_path = "/usr/bin/mhsendmail --smtp-addr=webdev-mailhog:1025"' >> php.ini
+RUN echo '[PHP]' > php.ini \
+ && echo 'error_log = /var/www/html/.docker/php/error.log' >> php.ini \
+ && echo 'memory_limit = 1024M' >> php.ini \
+ && echo 'post_max_size = 1024M' >> php.ini \
+ && echo 'upload_max_filesize = 256M' >> php.ini \
+ && echo 'date.timezone = "UTC"' >> php.ini \
+ && echo 'sendmail_path = "/usr/bin/mhsendmail --smtp-addr=webdev-mailpit:1025"' >> php.ini
 USER dev:dev
 WORKDIR /var/www/adminer
-RUN curl https://github.com/vrana/adminer/releases/download/v5.2.0/adminer-5.2.0.php -L -o adminer.php && \
-echo "$ADMINER_AUTOLOGIN" > index.php
+RUN curl https://github.com/vrana/adminer/releases/download/v5.2.0/adminer-5.2.0.php -L -o adminer.php \
+ && echo "$ADMINER_AUTOLOGIN" > index.php
 WORKDIR /home/dev
-RUN echo PATH=\\\$PATH:\$(composer config --global home)/\$(composer config --global bin-dir) > .bashrc && \
-echo export PATH >> .bashrc
+RUN echo PATH=\\\$PATH:\$(composer config --global home)/\$(composer config --global bin-dir) > .bashrc \
+ && echo export PATH >> .bashrc
 WORKDIR /var/www/html
+EOF
+}
+
+function write_docker_file_php_5 {
+    cat <<EOF >> ./.docker/php/Dockerfile
+RUN echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99no-check-valid \
+ && echo 'Acquire::AllowInsecureRepositories "true";' >> /etc/apt/apt.conf.d/99no-check-valid \
+ && echo 'Acquire::AllowDowngradeToInsecureRepositories "true";' >> /etc/apt/apt.conf.d/99no-check-valid
+RUN sed -i 's|deb.debian.org|archive.debian.org|g' /etc/apt/sources.list \
+ && sed -i 's|security.debian.org|archive.debian.org|g' /etc/apt/sources.list \
+ && sed -i '/stretch-updates/d' /etc/apt/sources.list
+RUN apt-get update && apt-get -y --allow-unauthenticated install \
+    nano dialog ssl-cert libzip-dev zip unzip zlib1g-dev libpng-dev \
+    libgd3 libgd-dev libfreetype6-dev golang git libicu-dev libbz2-dev \
+ && rm -rf /var/lib/apt/lists/*
+RUN GOPATH=/usr go get github.com/mailhog/mhsendmail
+RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" \
+ && php composer-setup.php \
+ && php -r "unlink('composer-setup.php');" \
+ && mv composer.phar /usr/local/bin/composer
+RUN docker-php-ext-configure gd --with-freetype-dir --with-jpeg-dir && docker-php-ext-install gd
+RUN docker-php-ext-install zip
+RUN docker-php-ext-install iconv
+RUN docker-php-ext-install mbstring
+RUN docker-php-ext-install mysqli pdo_mysql mysql
+RUN docker-php-ext-install pcntl && docker-php-ext-configure pcntl --enable-pcntl
+RUN docker-php-ext-install intl
+RUN docker-php-ext-install bz2
+EOF
+}
+
+function write_docker_file_php_7 {
+    cat <<EOF >> ./.docker/php/Dockerfile
+#RUN apt-get update && apt-get install -y gnupg curl ca-certificates \
+ && curl -sS https://dl.yarnpkg.com/debian/pubkey.gpg | gpg --dearmor -o /usr/share/keyrings/yarn-archive-keyring.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/yarn-archive-keyring.gpg] https://dl.yarnpkg.com/debian/ stable main" | tee /etc/apt/sources.list.d/yarn.list
+RUN apt-get update \
+ && apt-get install -y nano dialog ssl-cert libzip-dev zip unzip zlib1g-dev \
+    libpng-dev libgd3 libgd-dev libfreetype6-dev golang git gulp \
+    libonig-dev libicu-dev aspell aspell-en aspell-de
+RUN curl -fsSL https://deb.nodesource.com/setup_current.x | bash - \
+ && apt-get install -y nodejs npm
+RUN GOPATH=/usr go get github.com/mailhog/mhsendmail
+RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" \
+ && php composer-setup.php \
+ && php -r "unlink('composer-setup.php');" \
+ && mv composer.phar /usr/local/bin/composer
+RUN docker-php-ext-configure gd --with-freetype --with-jpeg && docker-php-ext-install gd
+RUN docker-php-ext-install gd
+RUN docker-php-ext-install zip
+RUN docker-php-ext-install iconv
+RUN docker-php-ext-install mbstring
+RUN docker-php-ext-install mysqli pdo_mysql
+RUN docker-php-ext-install pcntl && docker-php-ext-configure pcntl --enable-pcntl
+RUN docker-php-ext-install intl
+RUN docker-php-ext-install bz2
+RUN pecl install xdebug-2.9.2 && docker-php-ext-enable xdebug
+RUN make-ssl-cert generate-default-snakeoil \
+ && chmod 755 /etc/ssl/private \
+ && chmod 644 /etc/ssl/private/* \
+ && a2enmod ssl \
+ && echo "<VirtualHost *:443>\nServerAdmin webmaster@localhost\nDocumentRoot \\\${APACHE_DOCUMENT_ROOT}\nErrorLog \\\${APACHE_LOG_DIR}/error.log\nCustomLog \\\${APACHE_LOG_DIR}/access.log combined\nSSLEngine on\nSSLCertificateFile /etc/ssl/certs/ssl-cert-snakeoil.pem\nSSLCertificateKeyFile /etc/ssl/private/ssl-cert-snakeoil.key\n<IfFile \"/var/www/html/.docker/apache/ca.crt.pem\">\nSSLCACertificateFile /var/www/html/.docker/apache/ca.crt.pem\nSSLVerifyClient optional\nSSLVerifyDepth 2\n</IfFile>\n<FilesMatch \"\\.(?:cgi|shtml|phtml|php)\\\$\">\nSSLOptions +StdEnvVars +ExportCertData\n</FilesMatch>\n<Directory /usr/lib/cgi-bin>\nSSLOptions +StdEnvVars\n</Directory>\n</VirtualHost>"> /etc/apache2/sites-available/002-default-ssl.conf \
+ && a2ensite 002-default-ssl
+EOF
+}
+
+function write_docker_file_php_8 {
+
+    cat <<EOF >> ./.docker/php/Dockerfile
+RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
+ && curl -sS https://dl.yarnpkg.com/debian/pubkey.gpg | gpg --dearmor -o /usr/share/keyrings/yarn-archive-keyring.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/yarn-archive-keyring.gpg] https://dl.yarnpkg.com/debian/ stable main" | tee /etc/apt/sources.list.d/yarn.list
+RUN apt-get update \
+ && apt-get install -y nano dialog ssl-cert libzip-dev zip unzip zlib1g-dev \
+    libpng-dev libgd3 libgd-dev libfreetype6-dev golang git gulp \
+    libonig-dev libicu-dev aspell aspell-en aspell-de 
+RUN curl -fsSL https://deb.nodesource.com/setup_current.x | bash - \
+ && apt-get install -y nodejs
+RUN GOPATH=/usr go install github.com/mailhog/mhsendmail@latest
+RUN php -r "copy('https://getcomposer.org/installer', 'composer-setup.php');" \
+ && php composer-setup.php \
+ && php -r "unlink('composer-setup.php');" \
+ && mv composer.phar /usr/local/bin/composer
+RUN docker-php-ext-configure gd --with-freetype --with-jpeg && docker-php-ext-install gd 
+RUN docker-php-ext-install zip
+RUN docker-php-ext-install iconv
+RUN docker-php-ext-install mbstring
+RUN docker-php-ext-install mysqli pdo_mysql
+RUN docker-php-ext-install intl
+RUN docker-php-ext-install bz2
+RUN docker-php-ext-install pcntl && docker-php-ext-configure pcntl --enable-pcntl
+#RUN docker-php-ext-install xdebug
+RUN pecl install xdebug
+RUN docker-php-ext-enable xdebug
+RUN make-ssl-cert generate-default-snakeoil \
+ && chmod 755 /etc/ssl/private \
+ && chmod 644 /etc/ssl/private/* \
+ && a2enmod ssl \
+ && echo "<VirtualHost *:443>\nServerAdmin webmaster@localhost\nDocumentRoot \\\${APACHE_DOCUMENT_ROOT}\nErrorLog \\\${APACHE_LOG_DIR}/error.log\nCustomLog \\\${APACHE_LOG_DIR}/access.log combined\nSSLEngine on\nSSLCertificateFile /etc/ssl/certs/ssl-cert-snakeoil.pem\nSSLCertificateKeyFile /etc/ssl/private/ssl-cert-snakeoil.key\n<IfFile \"/var/www/html/.docker/apache/ca.crt.pem\">\nSSLCACertificateFile /var/www/html/.docker/apache/ca.crt.pem\nSSLVerifyClient optional\nSSLVerifyDepth 2\n</IfFile>\n<FilesMatch \"\\.(?:cgi|shtml|phtml|php)\\\$\">\nSSLOptions +StdEnvVars +ExportCertData\n</FilesMatch>\n<Directory /usr/lib/cgi-bin>\nSSLOptions +StdEnvVars\n</Directory>\n</VirtualHost>"> /etc/apache2/sites-available/002-default-ssl.conf \
+ && a2ensite 002-default-ssl
 EOF
 }
 
@@ -690,151 +712,12 @@ EOF
 
 }
 
-function write_phpcsfixer_file {
-    if [ -f ./.php-cs-fixer.dist.php ]; then
-        return
-    fi
-
-    echo "${YELLOW}+--------------------------------------------------------+${NC}"
-    echo "${YELLOW}|${NC}                 SuperIndentationFixer                  ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC}                 =====================                  ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC}                                                        ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC} SuperIndentationFixer changes tabs to space in strings ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC} at beginning of lines for multiline strings. This is   ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC} a special function for very old projects. For newer    ${YELLOW}|${NC}"
-    echo "${YELLOW}|${NC} projects it may corrupt files.                         ${YELLOW}|${NC}"
-    echo "${YELLOW}+--------------------------------------------------------+${NC}"
-    echo
-    confirm "Do you want to use \"SuperIndentationFixer\"?" N
-    if [ $? -eq 1 ]; then
-    cat <<EOF > ./.php-cs-fixer.dist.php
-<?php
-
-use PhpCsFixer\AbstractFixer;
-use PhpCsFixer\Config;
-use PhpCsFixer\Finder;
-use PhpCsFixer\FixerDefinition\CodeSample;
-use PhpCsFixer\FixerDefinition\FixerDefinition;
-use PhpCsFixer\FixerDefinition\FixerDefinitionInterface;
-use PhpCsFixer\Runner\Parallel\ParallelConfigFactory;
-use PhpCsFixer\Tokenizer\Token;
-use PhpCsFixer\Tokenizer\Tokens;
-
-class SuperIndentationFixer extends AbstractFixer
-{
-    public function isCandidate(Tokens \$tokens): bool
-    {
-        foreach(\$tokens as \$token) {
-            if(\$token->isGivenKind(T_CONSTANT_ENCAPSED_STRING)) {
-                if(strpos(\$token->getContent(), "\t") !== false) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    public function applyFix(SplFileInfo \$file, Tokens \$tokens): void
-    {
-        foreach(\$tokens as \$pos => \$token) {
-            if(\$token->isGivenKind(T_CONSTANT_ENCAPSED_STRING)) {
-                \$content = \$token->getContent();
-                if(strpos(\$content, "\t") !== false) {
-                    \$lines = explode("\n", \$content);
-                    foreach(\$lines as \$row => \$line) {
-                        \$lines[\$row] = preg_replace_callback('/^\s+/', function (\$e) {
-                            return str_replace("\t", '    ', \$e[0]);
-                        }, \$line);
-                    }
-                    \$content = implode("\n", \$lines);
-                    \$tokens[\$pos] = new Token([T_CONSTANT_ENCAPSED_STRING, \$content]);
-                }
-            }
-        }
-    }
-
-    public function getDefinition(): FixerDefinitionInterface
-    {
-        return new FixerDefinition('Fixes Tabs on line beginnings in strings', [new CodeSample('no sample')]);
-    }
-
-    public function getPriority(): int
-    {
-        return -999;
-    }
-
-    public function getName(): string
-    {
-        return 'SuperIndentationFixer/tabtospace';
-    }
-}
-
-return (new Config())
-    ->setParallelConfig(ParallelConfigFactory::detect())
-    ->registerCustomFixers([
-        new SuperIndentationFixer(),
-    ])
-    ->setRules([
-        '@PSR12' => true,
-        '@PhpCsFixer' => true,
-        'yoda_style' => ['equal' => false, 'identical' => false, 'less_and_greater' => false],
-        'concat_space' => ['spacing' => 'one'],
-        'increment_style' => false,
-        'semicolon_after_instruction' => false,
-        'indentation_type' => true,
-        'single_space_around_construct' => false,
-        'line_ending' => true,
-        'echo_tag_syntax' => ['format' => 'short', 'long_function' => 'print'],
-        'no_mixed_echo_print' => ['use' => 'print'],
-        'SuperIndentationFixer/tabtospace' => true,
-    ])
-    ->setIndent('    ')
-    ->setLineEnding("\n")
-    ->setFinder((new Finder())->in(__DIR__))
-;
-EOF
-    else
-    cat <<EOF > ./.php-cs-fixer.dist.php
-<?php
-
-use PhpCsFixer\Config;
-use PhpCsFixer\Finder;
-use PhpCsFixer\Runner\Parallel\ParallelConfigFactory;
-
-return (new Config())
-    ->setParallelConfig(ParallelConfigFactory::detect())
-    ->setRules([
-        '@PSR12' => true,
-        '@PhpCsFixer' => true,
-        'yoda_style' => ['equal' => false, 'identical' => false, 'less_and_greater' => false],
-        'concat_space' => ['spacing' => 'one'],
-        'increment_style' => false,
-        'semicolon_after_instruction' => false,
-        'indentation_type' => true,
-        'single_space_around_construct' => false,
-        'line_ending' => true,
-        'echo_tag_syntax' => ['format' => 'short', 'long_function' => 'print'],
-        'no_mixed_echo_print' => ['use' => 'print'],
-    ])
-    ->setIndent('    ')
-    ->setLineEnding("\n")
-    ->setFinder((new Finder())->in(__DIR__))
-;
-EOF
-    fi
-}
-
 function write_github_action_file {
     if [ -f ./.docker/githubaction ]; then
         return
     fi
 
     if [ ! -d ./.git ]; then
-        return
-    fi
-
-    if [ -f ./.github/workflows/php-cs-fixer.yml ]; then
         return
     fi
 
@@ -845,40 +728,36 @@ function write_github_action_file {
 
     confirm "Do you want to add an automatic formatting script for GitHub?"
     if [ $? -eq 1 ]; then
-        write_phpcsfixer_file
         mkdir -p ./.github/workflows
-        GITBRANCH=$(git branch --show-current)
-        cat <<EOF > ./.github/workflows/php-cs-fixer.yml
-name: Check & fix styling
+        get_php_version
+        cat <<EOF > ./.github/workflows/lint.yml
+name: Fix Code Style
 
-on:
-  push:
-    branches: [$GITBRANCH]
-  pull_request:
-    branches: [$GITBRANCH]
+on: [push]
 
 jobs:
-  php-cs-fixer:
+  lint:
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: true
+      matrix:
+        php: [${PHP_VERSION}]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          ref: \${{ github.head_ref }}
+        uses: actions/checkout@v5
 
-      - name: Run PHP CS Fixer
-        uses: docker://oskarstark/php-cs-fixer-ga
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
-          args: --config=.php-cs-fixer.dist.php --allow-risky=yes
+          php-version: \${{ matrix.php }}
+          tools: pint
 
-      - name: Commit changes
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: Fix styling
+      - name: Run Pint
+        run: pint
+
+      - name: Commit linted files
+        uses: stefanzweifel/git-auto-commit-action@v6
 EOF
     fi
     mkdir -p ./.docker
@@ -905,7 +784,7 @@ function write_pint_config_file {
             "spacing": "one"
         },
         "increment_style": false,
-        "semicolon_after_instruction": false,
+        "semicolon_after_instruction": true,
         "indentation_type": true,
         "line_ending": true,
         "echo_tag_syntax": {
@@ -1071,7 +950,7 @@ if [ "$cmd" == "up" ] || [ "$cmd" == "u" ]; then
                 echo laravel > ./.docker/framework
                 laravel_set_database
                 ${EXEC} sed -i 's/MAIL_MAILER=.*/MAIL_MAILER=smtp/' .env
-                ${EXEC} sed -i 's/MAIL_HOST=.*/MAIL_HOST=webdev-mailhog/' .env
+                ${EXEC} sed -i 's/MAIL_HOST=.*/MAIL_HOST=webdev-mailpit/' .env
                 ${EXEC} sed -i 's/MAIL_PORT=.*/MAIL_PORT=1025/' .env
                 ${EXEC} sed -i 's/MAIL_USERNAME=.*/MAIL_USERNAME=null/' .env
                 ${EXEC} sed -i 's/MAIL_PASSWORD=.*/MAIL_PASSWORD=null/' .env
@@ -1156,6 +1035,9 @@ elif [ "$cmd" == "npm" ] || [ "$cmd" == "n" ]; then
 elif [ "$cmd" == "composer" ] || [ "$cmd" == "c" ]; then
     start_if_down
     ${EXEC} composer "$@"
+elif [ "$cmd" == "php" ] || [ "$cmd" == "p" ]; then
+    start_if_down
+    ${EXEC} php "$@"
 elif [ "$cmd" == "execute" ] || [ "$cmd" == "e" ]; then
     start_if_down
     ${EXEC} "$@"
@@ -1169,23 +1051,18 @@ elif [ "$cmd" == "open" ] || [ "$cmd" == "o" ]; then
         echo "Please open the URLs manually:"
         echo "   http://localhost           Main page"
         echo "   http://localhost:81        AdminerEvo"
-        echo "   http://localhost:8025      MailHog"
+        echo "   http://localhost:8025      Mailpit"
         echo
         echo "If accessing from another machine replace localhost with"
         echo "the IP address which may be one of these:"
         ip addr show | grep 'inet ' | awk '{print $2}' | cut -d '/' -f 1
         exit
     fi
-    FRAMEWORK=$(cat ./.docker/framework)
-    if [ "$FRAMEWORK" == "laravel" ]; then
-        wait_for_database
-        xdg-open http://localhost:81 2>/dev/null >/dev/null
-        sleep 5
-    fi
-    if [ "$FRAMEWORK" == "laravel" ] || [ "$FRAMEWORK" == "wordpress" ]; then
-        xdg-open http://localhost:8025 2>/dev/null >/dev/null
-        sleep 5
-    fi
+    wait_for_database
+    xdg-open http://localhost:81 2>/dev/null >/dev/null
+    sleep 5
+    xdg-open http://localhost:8025 2>/dev/null >/dev/null
+    sleep 5
     xdg-open http://localhost 2>/dev/null >/dev/null
 elif [ "$cmd" == "install" ] || [ "$cmd" == "i" ]; then
     echo "${GREEN}Select the framework you want to use:${NC}"
@@ -1224,7 +1101,7 @@ elif [ "$cmd" == "install" ] || [ "$cmd" == "i" ]; then
         move_to_owner lv_temp git
         echo laravel > ./.docker/framework
         ${EXEC} sed -i 's/MAIL_MAILER=.*/MAIL_MAILER=smtp/' .env
-        ${EXEC} sed -i 's/MAIL_HOST=.*/MAIL_HOST=webdev-mailhog/' .env
+        ${EXEC} sed -i 's/MAIL_HOST=.*/MAIL_HOST=webdev-mailpit/' .env
         ${EXEC} sed -i 's/MAIL_PORT=.*/MAIL_PORT=1025/' .env
         ${EXEC} sed -i 's/MAIL_USERNAME=.*/MAIL_USERNAME=null/' .env
         ${EXEC} sed -i 's/MAIL_PASSWORD=.*/MAIL_PASSWORD=null/' .env
@@ -1268,7 +1145,7 @@ elif [ "$cmd" == "install" ] || [ "$cmd" == "i" ]; then
     fi
     stop_if_up
     start_if_down
-elif [ "$cmd" == "php" ] || [ "$cmd" == "p" ]; then
+elif [ "$cmd" == "version" ] || [ "$cmd" == "v" ]; then
     if [ ! -f ./.docker/php/version ]; then
         echo "${RED}Not installed yet${NC}"
         echo "Please run at least one time"
@@ -1346,61 +1223,21 @@ elif [ "$cmd" == "export" ] || [ "$cmd" == "x" ]; then
         exit 1
     fi
 elif [ "$cmd" == "format" ] || [ "$cmd" == "f" ]; then
-    FRAMEWORK=$(cat ./.docker/framework)
-    if [ "$FRAMEWORK" == "laravel" ]; then
-        if [ ! -f ./vendor/bin/pint ]; then
-            echo "${RED}Laravel Pint not found${NC}"
-            exit 1
-        fi
-        write_pint_config_file
-        start_if_down
-        ${EXEC} ./vendor/bin/pint $@
-    else
-        if [ ! -f ./vendor/bin/php-cs-fixer ]; then
-            echo "${YELLOW}PHP CS Fixer not found${NC}"
-            confirm "Do you want to install PHP CS Fixer?"
-            if [ $? -eq 1 ]; then
-                start_if_down
-                ${EXEC} composer require friendsofphp/php-cs-fixer --dev
-            fi
-        fi
-        if [ ! -f ./vendor/bin/php-cs-fixer ]; then
-            echo "${RED}PHP CS Fixer not found${NC}"
-            exit 1
-        fi
-        write_phpcsfixer_file
-        start_if_down
-        RELPATH=$(realpath --relative-to="$WEBDEV_DIR" "$START_DIR")/
-        c_cmd=fix
-        c_opts=
-        c_files=
-        userules=0
-        while [ ! "$1" ==  "" ]; do
-            if [ "${1:0:7}" == "--rules" ]; then
-                userules=1
-            fi
-            if [ "$1" == "--test" ]; then
-                c_cmd=check
-            else
-                if [ "${1:0:1}" == "-" ]; then
-                    c_opts=$(echo "$c_opts $1")
-                else
-                    c_files=$(echo "$c_files ${RELPATH}$1")
-                fi
-            fi
-            shift 1
-        done
-
-        #if [ "$c_files" == "" ]; then
-        #    c_files=$RELPATH
-        #fi
-
-        if [ "$userules" == "1" ]; then
-            ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose $c_opts $c_files
-        else
-            ${EXEC} ./vendor/bin/php-cs-fixer $c_cmd --verbose --config ./.php-cs-fixer.dist.php $c_opts $c_files
+    if [ ! -f ./vendor/bin/pint ]; then
+        echo "${YELLOW}Laravel Pint not found${NC}"
+        confirm "Do you want to install Laravel Pint?"
+        if [ $? -eq 1 ]; then
+            start_if_down
+            ${EXEC} composer require laravel/pint --dev
         fi
     fi
+    if [ ! -f ./vendor/bin/pint ]; then
+        echo "${RED}Laravel Pint not found${NC}"
+        exit 1
+    fi
+    write_pint_config_file
+    start_if_down
+    ${EXEC} ./vendor/bin/pint $@
 elif [ "$cmd" == "bo" ]; then
     start_if_down
     $0 build
@@ -1421,7 +1258,6 @@ elif [ "$cmd" == "remove" ]; then
         rm -f .vscode/launch.json
         rmdir --ignore-fail-on-non-empty .vscode
         rm -f docker-compose.yml
-        rm -f .php-cs-fixer.cache
     fi
 elif [ "$cmd" == "cleanup" ]; then
     echo "${YELLOW}All docker containers and images will be removed from system${NC}"
@@ -1432,11 +1268,31 @@ elif [ "$cmd" == "cleanup" ]; then
         $0 down
         remove_docker_images mariadb
         remove_docker_images local.php
-        remove_docker_images mailhog
+        remove_docker_images mailpit
         $DOCKER volume prune -f
         $DOCKER system prune -f
 
     fi
+elif [ "$cmd" == "clientcert" ]; then
+    if [ -f .docker/apache/ca.crt.pem ]; then
+        echo "${YELLOW}Certification is already available. Renewing the CA Certificate will invalidate all client certificates.${NC}"
+        echo -n "Do you want to continue? [y/n] "
+        read -n 1 YN
+        echo
+        if [ "$YN" == 'y' ] || [ "$YN" == 'Y' ]; then
+        rm .docker/apache/ca.*
+        else
+            exit
+        fi
+    fi
+    ${EXEC} openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -pass pass:webdev -aes256 -out /var/www/html/.docker/apache/ca.key.pem
+    ${EXEC} openssl req -x509 -new -nodes -key /var/www/html/.docker/apache/ca.key.pem -sha256 -days 3650 -subj "/CN=CA/O=WEBDEV" -passin pass:webdev -out /var/www/html/.docker/apache/ca.crt.pem
+    stop_if_up
+    start_if_down
+    echo ${GREEN}Certificate installed${NC}
+    echo If you want to use it in PHP please refer to ${YELLOW}/var/www/html/.docker/apache/ca.crt.pem${NC} and
+    echo ${YELLOW}/var/www/html/.docker/apache/ca.key.pem${NC} and use password ${YELLOW}webdev${NC}
+    echo ${RED}Attention:${NC} This file is not secure, do not use it in productive environments
 else
     start_if_down
     ${EXEC} $@
